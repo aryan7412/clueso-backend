@@ -1,12 +1,13 @@
-import dotenv from 'dotenv';
 import { initSocket } from "./utils/socket.js";
 import app from './app.js';
+import dotenv from 'dotenv';
 
 dotenv.config();
 
-initSocket(app);
 const PORT = process.env.PORT || 3000;
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`🚀 Server + WS running on port ${PORT}`);
 });
+
+initSocket(server);

@@ -1,5 +1,8 @@
 import { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import dotenv from 'dotenv';
+
+dotenv.config();
 
 const s3Client = new S3Client({
     region: process.env.REGION_NAME,
@@ -41,4 +44,6 @@ async function deleteObject(key) {
   await s3Client.send(command);
 }
 
-export { getObjectURL, putObject, deleteObject };
+console.log("S3 REGION FROM ENV:", process.env.REGION_NAME);
+
+export { getObjectURL, putObject, deleteObject, s3Client };

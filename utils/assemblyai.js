@@ -1,6 +1,3 @@
-import fetch from "node-fetch";
-import fs from "fs";
-
 const API = "https://api.assemblyai.com/v2";
 
 export async function uploadAudioStream(stream) {
@@ -10,13 +7,14 @@ export async function uploadAudioStream(stream) {
       authorization: process.env.API_AUDIO_TRANSCRIPTION,
     },
     body: stream,
+    duplex: "half",
   });
 
   const data = await res.json();
   return data.upload_url;
 }
 
-export async function startTranscription(audioUrl, videoId) {
+export async function startTranscription(audioUrl) {
   const res = await fetch(`${API}/transcript`, {
     method: "POST",
     headers: {
@@ -28,10 +26,17 @@ export async function startTranscription(audioUrl, videoId) {
       punctuate: true,
       speaker_labels: true,
       language_detection: true,
-      webhook_url: `${process.env.WEBHOOK_URL}/assemblyai`,
-      webhook_auth_header_name: "x-video-id",
-      webhook_auth_header_value: videoId,
     }),
+  });
+
+  return res.json(); // contains { id }
+}
+
+export async function pollTranscript(transcriptId) {
+  const res = await fetch(`${API}/transcript/${transcriptId}`, {
+    headers: {
+      authorization: process.env.API_AUDIO_TRANSCRIPTION,
+    },
   });
 
   return res.json();

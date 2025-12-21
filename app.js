@@ -7,8 +7,10 @@ import rateLimiter from './middlewares/rateLimiter.middleware.js';
 import passwordRoutes from './routes/password.routes.js';
 import summarizeRoutes from "./routes/summarize.route.js"
 import videoRoutes from "./routes/video.route.js";
-import webhookRoutes from "./routes/webhook.route.js"
+import redis from "./utils/redis.js";
+import dotenv from 'dotenv';
 
+dotenv.config();
 import './utils/db.js';
 
 const app = express();
@@ -27,9 +29,18 @@ app.get('/', (req, res) => {
   res.send('API running securely');
 });
 
+// Redis health
+app.get('/health/redis', async (req, res) => {
+  try {
+    const pong = await redis.ping();
+    res.json({ status: 'ok', pong });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err?.message || String(err) });
+  }
+});
+
 app.use('/api/password', passwordRoutes);
 app.use('/api/ai', summarizeRoutes);
 app.use("/api/video", videoRoutes);
-app.use("/webhook", webhookRoutes);
 
 export default app;

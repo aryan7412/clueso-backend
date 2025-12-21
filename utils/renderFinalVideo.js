@@ -1,76 +1,89 @@
 import ffmpeg from "fluent-ffmpeg";
 import ffmpegPath from "ffmpeg-static";
-import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
-import { s3Client } from "./s3.js";
-import { PassThrough } from "stream";
+import fs from "fs";
+import path from "path";
+import os from "os";
+import { Upload } from "@aws-sdk/lib-storage";
+import { s3Client, getObjectURL } from "./s3.js";
 
 ffmpeg.setFfmpegPath(ffmpegPath);
 
-export async function renderFinalVideo({
-  videoKey,
-  audioKeys,
-  videoId,
-}) {
-  // 1️⃣ Download original video
-  const videoObj = await s3Client.send(
-    new GetObjectCommand({
-      Bucket: process.env.BUCKET_NAME,
-      Key: videoKey,
-    })
-  );
+export async function renderFinalVideo({ videoKey, audioKeys, videoId }) {
+  console.log(`🎬 Rendering final video for ${videoId}`);
 
-  // 2️⃣ Prepare audio concat input
-  const audioInputs = audioKeys.map(
-    (key) =>
-      s3Client.send(
-        new GetObjectCommand({
-          Bucket: process.env.BUCKET_NAME,
-          Key: key,
-        })
-      )
-  );
+  const videoUrl = await getObjectURL(videoKey);
+  const audioUrls = await Promise.all(audioKeys.map(getObjectURL));
 
-  const audioStreams = (await Promise.all(audioInputs)).map(
-    (o) => o.Body
-  );
-
-  // 3️⃣ Create output stream
-  const outputStream = new PassThrough();
+  const tempFile = path.join(os.tmpdir(), `${videoId}.mp4`);
   const finalKey = `final/${videoId}.mp4`;
 
-  const uploadPromise = s3Client.send(
-    new PutObjectCommand({
-      Bucket: process.env.BUCKET_NAME,
-      Key: finalKey,
-      Body: outputStream,
-      ContentType: "video/mp4",
-    })
-  );
+  await new Promise((resolve, reject) => {
+    const command = ffmpeg(videoUrl);
 
-  // 4️⃣ FFmpeg pipeline
-  const command = ffmpeg(videoObj.Body);
+    // Add all audio inputs with proper buffering
+    audioUrls.forEach((url) => {
+      command.input(url).inputOptions(["-thread_queue_size 1024"]);
+    });
 
-  audioStreams.forEach((stream) => {
-    command.input(stream);
+    // Build filter: resample each audio to 44100Hz, then concat
+    const audioInputs = audioUrls
+      .map((_, i) => `[${i + 1}:a]aresample=44100[a${i}]`)
+      .join(";");
+    
+    const concatInputs = audioUrls
+      .map((_, i) => `[a${i}]`)
+      .join("");
+
+    const filter = `${audioInputs};${concatInputs}concat=n=${audioUrls.length}:v=0:a=1[aout]`;
+
+    command
+      .complexFilter(filter)
+      .outputOptions([
+        "-map", "0:v",
+        "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-ar", "44100",
+        "-ac", "2",
+        "-shortest",
+      ])
+      .format("mp4")  // Explicitly set format
+      .on("start", (cmd) => console.log("FFmpeg cmd:", cmd))
+      .on("stderr", (line) => {
+        // Only log errors, not progress
+        if (line.includes("Error") || line.includes("Invalid")) {
+          console.error("FFmpeg:", line);
+        }
+      })
+      .on("end", () => {
+        console.log("✅ FFmpeg finished");
+        resolve();
+      })
+      .on("error", (err) => {
+        console.error("❌ FFmpeg error:", err.message);
+        reject(err);
+      })
+      .save(tempFile);  // Save to file, NOT pipe
   });
 
-  command
-    .outputOptions([
-      "-map 0:v:0",
-      "-map 1:a:0",
-      "-c:v copy",
-      "-shortest",
-    ])
-    .format("mp4")
-    .on("end", async () => {
-      console.log("✅ Final video rendered");
-    })
-    .on("error", (err) => {
-      throw err;
-    })
-    .pipe(outputStream);
+  // Upload to S3
+  const fileStream = fs.createReadStream(tempFile);
+  const uploader = new Upload({
+    client: s3Client,
+    params: {
+      Bucket: process.env.BUCKET_NAME,
+      Key: finalKey,
+      Body: fileStream,
+      ContentType: "video/mp4",
+    },
+  });
 
-  await uploadPromise;
+  await uploader.done();
+
+  // Cleanup
+  fs.unlinkSync(tempFile);
+  console.log("✅ Final video uploaded:", finalKey);
 
   return finalKey;
 }
