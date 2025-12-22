@@ -116,7 +116,6 @@ await safeSetJobStatus(videoId, {
 export async function generateAudioAndRender(job) {
   const { videoId, originalVideoKey, transcriptSegments } = job.data;
 
-  // 🔒 Acquire lock
   const lockKey = `lock:export:${videoId}`;
   const locked = await redis.set(lockKey, "1", "NX", "EX", 60 * 10);
 
@@ -127,24 +126,31 @@ export async function generateAudioAndRender(job) {
 
   try {
     console.log(`🎨 Generating audio and rendering video for ${videoId}`);
+    console.log(`📝 Segments to process: ${transcriptSegments.length}`);
+    
     await safeSetJobStatus(videoId, { status: "generating-audio" });
 
-
-    // 1️⃣ Generate TTS audio (your existing loop)
-    const audioKeys = [];
-    for (const segment of transcriptSegments) {
-      const audioKey = await generateSpeechWithMurf({
+    // 1️⃣ Generate TTS audio IN PARALLEL
+    console.log(`🚀 Starting parallel TTS generation for ${transcriptSegments.length} segments...`);
+    
+    const audioPromises = transcriptSegments.map((segment, index) => 
+      generateSpeechWithMurf({
         text: segment.text,
         voiceId: segment.voiceId || "en-US-marcus",
         videoId,
-        segmentId: segment.id,
-      });
-      audioKeys.push(audioKey);
-    }
+        segmentId: segment.id || index + 1,
+      }).catch(err => {
+        console.error(`❌ Failed segment ${index + 1}:`, err.message);
+        throw err;
+      })
+    );
+
+    const audioKeys = await Promise.all(audioPromises);
+    
+    console.log(`✅ All ${audioKeys.length} audio files generated`);
 
     // 2️⃣ Update status → rendering
     await safeSetJobStatus(videoId, { status: "rendering" });
-
 
     // 3️⃣ Render final video
     const finalVideoKey = await renderFinalVideo({
@@ -153,7 +159,7 @@ export async function generateAudioAndRender(job) {
       videoId,
     });
 
-    // ✅ 4️⃣ FINAL, AUTHORITATIVE STATUS WRITE (THIS IS THE LINE YOU ASKED ABOUT)
+    // 4️⃣ FINAL STATUS
     await redis.set(
       `job:${videoId}`,
       JSON.stringify({
@@ -165,8 +171,6 @@ export async function generateAudioAndRender(job) {
     return finalVideoKey;
 
   } finally {
-    // 🔓 Always release lock
     await redis.del(lockKey);
   }
 }
-

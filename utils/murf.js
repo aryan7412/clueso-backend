@@ -1,10 +1,8 @@
 import { PassThrough, Readable } from "stream";
-import { PutObjectCommand } from "@aws-sdk/client-s3";
+import { PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { s3Client } from "./s3.js";
 import crypto from "crypto";
 import redis from "./redis.js";
-import { Upload } from "@aws-sdk/lib-storage";
-
 
 export async function generateSpeechWithMurf({
   text,
@@ -12,19 +10,30 @@ export async function generateSpeechWithMurf({
   videoId,
   segmentId,
 }) {
-  // Generate a hash for caching based on text and voice
   const hash = crypto.createHash("md5").update(`${text}:${voiceId}`).digest("hex");
   const audioKey = `tts-cache/${hash}.mp3`;
 
-  // Check Redis cache
+  // Check Redis cache AND verify S3 file exists
   const cachedKey = await redis.get(`murf:${hash}`);
   if (cachedKey) {
-    // Ideally we should check if S3 object exists, but for performance we trust Redis
-    console.log(`Using cached TTS for segment ${segmentId}`);
-    return cachedKey;
+    try {
+      await s3Client.send(
+        new HeadObjectCommand({
+          Bucket: process.env.BUCKET_NAME,
+          Key: cachedKey,
+        })
+      );
+      console.log(`✅ Using cached TTS for segment ${segmentId}`);
+      return cachedKey;
+    } catch (err) {
+      console.log(`⚠️ Cached key exists but file missing, regenerating segment ${segmentId}`);
+      await redis.del(`murf:${hash}`);
+    }
   }
 
-  // 1️⃣ Call Murf API
+  console.log(`🎙️ Generating TTS for segment ${segmentId}: "${text.substring(0, 50)}..."`);
+
+  // Call Murf API
   const response = await fetch("https://api.murf.ai/v1/speech/generate", {
     method: "POST",
     headers: {
@@ -38,42 +47,44 @@ export async function generateSpeechWithMurf({
     }),
   });
 
-  const data = await response.json();
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.error("Murf API Error:", errorText);
+    throw new Error(`Murf API failed: ${response.status}`);
+  }
 
+  const data = await response.json();
   const audioUrl = data.audioFile || data.audioUrl;
 
-if (!audioUrl) {
-  console.error("Murf API Error:", data);
-  throw new Error("Murf audio generation failed");
-}
+  if (!audioUrl) {
+    console.error("Murf API Response:", data);
+    throw new Error("Murf audio generation failed - no audio URL");
+  }
 
-  // 2️⃣ Stream Murf audio → S3
-  const audioStream = new PassThrough();
-  
-  const uploader = new Upload({
-  client: s3Client,
-  params: {
-    Bucket: process.env.BUCKET_NAME,
-    Key: audioKey,
-    Body: audioStream,
-    ContentType: "audio/wav",
-  },
-});
+  console.log(`📥 Downloading audio from Murf...`);
 
-const uploadPromise = uploader.done();
-
-
+  // Download audio from Murf
   const murfAudioRes = await fetch(audioUrl);
   if (!murfAudioRes.ok) {
-     throw new Error(`Failed to download audio from Murf: ${murfAudioRes.statusText}`);
+    throw new Error(`Failed to download audio from Murf: ${murfAudioRes.statusText}`);
   }
-  
-  const nodeStream = Readable.fromWeb(murfAudioRes.body);
-nodeStream.pipe(audioStream);
 
-
-  await uploadPromise;
+  const audioBuffer = Buffer.from(await murfAudioRes.arrayBuffer());
   
+  console.log(`📤 Uploading to S3: ${audioKey} (${(audioBuffer.length / 1024).toFixed(2)} KB)`);
+
+  // Upload to S3
+  await s3Client.send(
+    new PutObjectCommand({
+      Bucket: process.env.BUCKET_NAME,
+      Key: audioKey,
+      Body: audioBuffer,
+      ContentType: "audio/mpeg",
+    })
+  );
+
+  console.log(`✅ Audio uploaded: ${audioKey}`);
+
   // Cache for 30 days
   await redis.set(`murf:${hash}`, audioKey, "EX", 60 * 60 * 24 * 30);
 

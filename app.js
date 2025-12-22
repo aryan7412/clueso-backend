@@ -9,6 +9,7 @@ import summarizeRoutes from "./routes/summarize.route.js"
 import videoRoutes from "./routes/video.route.js";
 import redis from "./utils/redis.js";
 import dotenv from 'dotenv';
+import feedbackRoutes from './routes/feedback.route.js';
 
 dotenv.config();
 import './utils/db.js';
@@ -42,5 +43,6 @@ app.get('/health/redis', async (req, res) => {
 app.use('/api/password', passwordRoutes);
 app.use('/api/ai', summarizeRoutes);
 app.use("/api/video", videoRoutes);
+app.use('/api/feedback', feedbackRoutes);
 
 export default app;
