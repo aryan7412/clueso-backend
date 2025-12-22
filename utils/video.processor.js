@@ -131,21 +131,42 @@ export async function generateAudioAndRender(job) {
     await safeSetJobStatus(videoId, { status: "generating-audio" });
 
     // 1️⃣ Generate TTS audio IN PARALLEL
-    console.log(`🚀 Starting parallel TTS generation for ${transcriptSegments.length} segments...`);
-    
-    const audioPromises = transcriptSegments.map((segment, index) => 
-      generateSpeechWithMurf({
-        text: segment.text,
-        voiceId: segment.voiceId || "en-US-marcus",
-        videoId,
-        segmentId: segment.id || index + 1,
-      }).catch(err => {
-        console.error(`❌ Failed segment ${index + 1}:`, err.message);
-        throw err;
-      })
-    );
+    console.log(`🐢 Starting sequential TTS generation for ${transcriptSegments.length} segments...`);
 
-    const audioKeys = await Promise.all(audioPromises);
+const audioKeys = [];
+
+for (let index = 0; index < transcriptSegments.length; index++) {
+  const segment = transcriptSegments[index];
+  const segmentId = segment.id || index + 1;
+
+  try {
+    console.log(`➡️ Processing segment ${segmentId}/${transcriptSegments.length}`);
+
+    const audioKey = await generateSpeechWithMurf({
+      text: segment.text,
+      voiceId: segment.voiceId || "en-US-marcus",
+      videoId,
+      segmentId,
+    });
+
+    audioKeys.push(audioKey);
+
+    // ✅ small safety gap (extra protection)
+    await new Promise(res => setTimeout(res, 500));
+
+  } catch (err) {
+    console.error(`❌ Failed segment ${segmentId}:`, err.message);
+
+    // ❌ hard fail (current behavior)
+    throw err;
+
+    // ✅ OR soft fail (optional):
+    // audioKeys.push(null);
+  }
+}
+
+console.log(`✅ All ${audioKeys.length} audio files generated`);
+
     
     console.log(`✅ All ${audioKeys.length} audio files generated`);
 

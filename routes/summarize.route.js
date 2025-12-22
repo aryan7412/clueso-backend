@@ -1,14 +1,13 @@
 import express from 'express';
 import { summarizeText } from '../controllers/summarize.controller.js';
-import authMiddleware from '../middlewares/auth.middleware.js';
 
 const router = express.Router();
 
-// protected (optional)
-router.post('/summarize', authMiddleware, summarizeText);
+// POST variant
+router.post('/summarize', summarizeText);
 
 // GET variant: accepts query params and forwards them to controller
-router.get('/summarize', authMiddleware, (req, res, next) => {
+router.get('/summarize', (req, res, next) => {
   req.body = {
     text: req.query.text,
     summary_length: req.query.summary_length,
